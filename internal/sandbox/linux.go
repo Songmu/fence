@@ -52,6 +52,10 @@ type LinuxSandboxOptions struct {
 	ShellMode string
 	// Whether to run shell as login shell.
 	ShellLogin bool
+	// Use Go-based linux-bootstrap wrapper instead of shell script
+	UseLinuxBootstrap bool
+	// Development-only: force shell script bootstrap even when UseLinuxBootstrap is true
+	ShellBasedLinuxBootstrap bool
 }
 
 const (
@@ -424,22 +428,25 @@ func getMandatoryDenyPaths(cwd string, allowGitConfig bool) []string {
 // It uses available security features (Landlock, seccomp) with graceful fallback.
 func WrapCommandLinux(cfg *config.Config, command string, bridge *LinuxBridge, reverseBridge *ReverseBridge, debug bool) (string, error) {
 	return WrapCommandLinuxWithOptions(cfg, command, bridge, reverseBridge, LinuxSandboxOptions{
-		UseLandlock: true, // Enabled by default, will fall back if not available
-		UseSeccomp:  true, // Enabled by default
-		UseEBPF:     true, // Enabled by default if available
-		Debug:       debug,
+		UseLandlock:       true, // Enabled by default, will fall back if not available
+		UseSeccomp:        true, // Enabled by default
+		UseEBPF:           true, // Enabled by default if available
+		UseLinuxBootstrap: true, // Use Go-based wrapper instead of shell script
+		Debug:             debug,
 	})
 }
 
 // WrapCommandLinuxWithShell wraps a command with configurable shell selection.
-func WrapCommandLinuxWithShell(cfg *config.Config, command string, bridge *LinuxBridge, reverseBridge *ReverseBridge, debug bool, shellMode string, shellLogin bool) (string, error) {
+func WrapCommandLinuxWithShell(cfg *config.Config, command string, bridge *LinuxBridge, reverseBridge *ReverseBridge, debug bool, shellMode string, shellLogin bool, shellBasedLinuxBootstrap bool) (string, error) {
 	return WrapCommandLinuxWithOptions(cfg, command, bridge, reverseBridge, LinuxSandboxOptions{
-		UseLandlock: true,
-		UseSeccomp:  true,
-		UseEBPF:     true,
-		Debug:       debug,
-		ShellMode:   shellMode,
-		ShellLogin:  shellLogin,
+		UseLandlock:              true,
+		UseSeccomp:               true,
+		UseEBPF:                  true,
+		UseLinuxBootstrap:        !shellBasedLinuxBootstrap, // Use Go wrapper unless shell-based flag is set
+		ShellBasedLinuxBootstrap: shellBasedLinuxBootstrap,  // Development-only: force shell script
+		Debug:                    debug,
+		ShellMode:                shellMode,
+		ShellLogin:               shellLogin,
 	})
 }
 
@@ -1184,32 +1191,89 @@ func WrapCommandLinuxWithOptions(cfg *config.Config, command string, bridge *Lin
 	executableIsFence := strings.Contains(filepath.Base(fenceExePath), "fence")
 	useLandlockWrapper := opts.UseLandlock && features.CanUseLandlock() && fenceExePath != "" && !executableInTmp && executableIsFence
 
+	// Use Go-based linux-bootstrap wrapper when:
+	// 1. Explicitly requested via UseLinuxBootstrap option
+	// 2. Fence binary is accessible (not in /tmp, is fence binary)
+	// 3. ShellBasedLinuxBootstrap is NOT set (development-only flag to force shell script)
+	// This replaces the shell script bootstrap entirely
+	useLinuxBootstrapWrapper := opts.UseLinuxBootstrap && fenceExePath != "" && !executableInTmp && executableIsFence && !opts.ShellBasedLinuxBootstrap
+
 	if opts.Debug && executableInTmp {
 		fmt.Fprintf(os.Stderr, "[fence:linux] Skipping Landlock wrapper (executable in /tmp, likely a test)\n")
 	}
 	if opts.Debug && !executableIsFence {
 		fmt.Fprintf(os.Stderr, "[fence:linux] Skipping Landlock wrapper (running as library, not fence CLI)\n")
 	}
-
-	bootstrapMounts, bootstrapExecs, err := planLinuxBootstrapExecutables(
-		shellPath,
-		fenceExePath,
-		useLandlockWrapper,
-		bridge != nil || (reverseBridge != nil && len(reverseBridge.Ports) > 0),
-	)
-	if err != nil {
-		return "", err
+	if opts.Debug && useLinuxBootstrapWrapper {
+		fmt.Fprintf(os.Stderr, "[fence:linux] Using Go-based linux-bootstrap wrapper\n")
 	}
-	bwrapArgs = appendLinuxBootstrapExecutableMounts(bwrapArgs, bootstrapMounts)
-
-	bwrapArgs = append(bwrapArgs, "--", bootstrapExecs.Shell, shellFlag)
-
-	innerScript, err := buildLinuxBootstrapScript(cfg, command, bridge, reverseBridge, opts, useLandlockWrapper, bootstrapExecs, shellFlag)
-	if err != nil {
-		return "", err
+	if opts.Debug && opts.ShellBasedLinuxBootstrap && opts.UseLinuxBootstrap {
+		fmt.Fprintf(os.Stderr, "[fence:linux] Using shell script bootstrap (--shell-based-linux-bootstrap flag set)\n")
 	}
 
-	bwrapArgs = append(bwrapArgs, innerScript)
+	// When using linux-bootstrap wrapper, we need to bind the fence binary
+	// and build the command line differently
+	if useLinuxBootstrapWrapper {
+		// Ensure fence binary is accessible inside sandbox
+		if fenceExePath != "" {
+			bwrapArgs = append(bwrapArgs, "--ro-bind", fenceExePath, fenceExePath)
+		}
+
+		// Ensure shell binary is accessible inside sandbox
+		// This is needed because the shell may be in /nix/store or other non-standard locations
+		if shellPath != "" {
+			bwrapArgs = append(bwrapArgs, "--ro-bind", shellPath, shellPath)
+		}
+
+		// Build the linux-bootstrap command line
+		bootstrapCmd := []string{fenceExePath, "--linux-bootstrap"}
+		if bridge != nil {
+			bootstrapCmd = append(bootstrapCmd,
+				"--http-socket", bridge.HTTPSocketPath,
+				"--socks-socket", bridge.SOCKSSocketPath,
+			)
+		}
+		if reverseBridge != nil {
+			for i, port := range reverseBridge.Ports {
+				bootstrapCmd = append(bootstrapCmd,
+					"--reverse-bridge", fmt.Sprintf("%d:%s", port, reverseBridge.SocketPaths[i]),
+				)
+			}
+		}
+		bootstrapCmd = append(bootstrapCmd, "--", shellPath, shellFlag, command)
+
+		// Pass config via environment variable
+		if cfg != nil {
+			configJSON, err := json.Marshal(cfg)
+			if err == nil {
+				bwrapArgs = append(bwrapArgs, "--setenv", "FENCE_CONFIG_JSON", string(configJSON))
+			}
+		}
+
+		// Execute the bootstrap command directly (no shell wrapper needed)
+		bwrapArgs = append(bwrapArgs, bootstrapCmd...)
+	} else {
+		// Use the original shell script bootstrap
+		bootstrapMounts, bootstrapExecs, err := planLinuxBootstrapExecutables(
+			shellPath,
+			fenceExePath,
+			useLandlockWrapper,
+			bridge != nil || (reverseBridge != nil && len(reverseBridge.Ports) > 0),
+		)
+		if err != nil {
+			return "", err
+		}
+		bwrapArgs = appendLinuxBootstrapExecutableMounts(bwrapArgs, bootstrapMounts)
+
+		bwrapArgs = append(bwrapArgs, "--", bootstrapExecs.Shell, shellFlag)
+
+		innerScript, err := buildLinuxBootstrapScript(cfg, command, bridge, reverseBridge, opts, useLandlockWrapper, bootstrapExecs, shellFlag)
+		if err != nil {
+			return "", err
+		}
+
+		bwrapArgs = append(bwrapArgs, innerScript)
+	}
 
 	if opts.Debug {
 		var featureList []string

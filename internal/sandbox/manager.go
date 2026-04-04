@@ -11,19 +11,20 @@ import (
 
 // Manager handles sandbox initialization and command wrapping.
 type Manager struct {
-	config        *config.Config
-	httpProxy     *proxy.HTTPProxy
-	socksProxy    *proxy.SOCKSProxy
-	linuxBridge   *LinuxBridge
-	reverseBridge *ReverseBridge
-	httpPort      int
-	socksPort     int
-	exposedPorts  []int
-	shellMode     string
-	shellLogin    bool
-	debug         bool
-	monitor       bool
-	initialized   bool
+	config                   *config.Config
+	httpProxy                *proxy.HTTPProxy
+	socksProxy               *proxy.SOCKSProxy
+	linuxBridge              *LinuxBridge
+	reverseBridge            *ReverseBridge
+	httpPort                 int
+	socksPort                int
+	exposedPorts             []int
+	shellMode                string
+	shellLogin               bool
+	shellBasedLinuxBootstrap bool // Development-only: use shell script bootstrap TODO remove before merge
+	debug                    bool
+	monitor                  bool
+	initialized              bool
 }
 
 // NewManager creates a new sandbox manager.
@@ -48,6 +49,11 @@ func (m *Manager) SetShellOptions(mode string, login bool) {
 	}
 	m.shellMode = mode
 	m.shellLogin = login
+}
+
+// SetShellBasedLinuxBootstrap sets whether to use shell script bootstrap (development-only).
+func (m *Manager) SetShellBasedLinuxBootstrap(useShell bool) {
+	m.shellBasedLinuxBootstrap = useShell
 }
 
 // Initialize sets up the sandbox infrastructure (proxies, etc.).
@@ -128,7 +134,7 @@ func (m *Manager) WrapCommand(command string) (string, error) {
 	case platform.MacOS:
 		return WrapCommandMacOS(m.config, command, m.httpPort, m.socksPort, m.exposedPorts, m.debug, m.shellMode, m.shellLogin)
 	case platform.Linux:
-		return WrapCommandLinuxWithShell(m.config, command, m.linuxBridge, m.reverseBridge, m.debug, m.shellMode, m.shellLogin)
+		return WrapCommandLinuxWithShell(m.config, command, m.linuxBridge, m.reverseBridge, m.debug, m.shellMode, m.shellLogin, m.shellBasedLinuxBootstrap)
 	default:
 		return "", fmt.Errorf("unsupported platform: %s", plat)
 	}
