@@ -134,7 +134,7 @@ func (m *Manager) WrapCommand(command string) (string, error) {
 	case platform.MacOS:
 		return WrapCommandMacOS(m.config, command, m.httpPort, m.socksPort, m.exposedPorts, m.debug, m.shellMode, m.shellLogin)
 	case platform.Linux:
-		return WrapCommandLinuxWithShell(m.config, command, m.linuxBridge, m.reverseBridge, m.debug, m.shellMode, m.shellLogin, m.shellBasedLinuxBootstrap)
+		return WrapCommandLinux(m.config, command, m.linuxBridge, m.reverseBridge, m.debug, m.shellMode, m.shellLogin, m.shellBasedLinuxBootstrap)
 	default:
 		return "", fmt.Errorf("unsupported platform: %s", plat)
 	}

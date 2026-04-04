@@ -424,20 +424,8 @@ func getMandatoryDenyPaths(cwd string, allowGitConfig bool) []string {
 	return paths
 }
 
-// WrapCommandLinux wraps a command with Linux bubblewrap sandbox.
-// It uses available security features (Landlock, seccomp) with graceful fallback.
-func WrapCommandLinux(cfg *config.Config, command string, bridge *LinuxBridge, reverseBridge *ReverseBridge, debug bool) (string, error) {
-	return WrapCommandLinuxWithOptions(cfg, command, bridge, reverseBridge, LinuxSandboxOptions{
-		UseLandlock:       true, // Enabled by default, will fall back if not available
-		UseSeccomp:        true, // Enabled by default
-		UseEBPF:           true, // Enabled by default if available
-		UseLinuxBootstrap: true, // Use Go-based wrapper instead of shell script
-		Debug:             debug,
-	})
-}
-
-// WrapCommandLinuxWithShell wraps a command with configurable shell selection.
-func WrapCommandLinuxWithShell(cfg *config.Config, command string, bridge *LinuxBridge, reverseBridge *ReverseBridge, debug bool, shellMode string, shellLogin bool, shellBasedLinuxBootstrap bool) (string, error) {
+// WrapCommandLinux wraps a command with configurable shell selection.
+func WrapCommandLinux(cfg *config.Config, command string, bridge *LinuxBridge, reverseBridge *ReverseBridge, debug bool, shellMode string, shellLogin bool, shellBasedLinuxBootstrap bool) (string, error) {
 	return WrapCommandLinuxWithOptions(cfg, command, bridge, reverseBridge, LinuxSandboxOptions{
 		UseLandlock:              true,
 		UseSeccomp:               true,
